@@ -398,7 +398,7 @@ namespace EasyLib
             return Store(lcsc, raw);
         }
 
-        static Dictionary<string, object> ComponentByUuid(string uuid, string lcsc)
+        public static Dictionary<string, object> ComponentByUuid(string uuid, string lcsc)
         {
             if (!Regex.IsMatch(uuid, "^[0-9a-fA-F]{16,40}$")) throw new Exception("неверный id детали");
             Dictionary<string, object> m;

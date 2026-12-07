@@ -9,8 +9,8 @@ using System.Windows.Forms;
 
 [assembly: System.Reflection.AssemblyTitle("EasyLib")]
 [assembly: System.Reflection.AssemblyProduct("EasyLib for Altium Designer")]
-[assembly: System.Reflection.AssemblyVersion("2.7.0.0")]
-[assembly: System.Reflection.AssemblyFileVersion("2.7.0.0")]
+[assembly: System.Reflection.AssemblyVersion("3.0.0.0")]
+[assembly: System.Reflection.AssemblyFileVersion("3.0.0.0")]
 [assembly: System.Runtime.Versioning.TargetFramework(".NETFramework,Version=v4.5", FrameworkDisplayName = ".NET Framework 4.5")]
 
 namespace EasyLib
@@ -20,10 +20,9 @@ namespace EasyLib
         [STAThread]
         static int Main(string[] args)
         {
-            // command line mode (used for testing / batch import):
-            //   EasyLib.exe --add <LCSC|raw.json> [...] --lib <folder> [--no3d]
-            //   EasyLib.exe --render3d <raw.json> <obj> <out.png>
-            if (args.Length > 0 && args[0].StartsWith("--")) return Cli(args);
+            // command line mode (used for AI agents, testing, batch import):
+            //   EasyLib.exe --help [--json]
+            if (args.Length > 0 && (args[0].StartsWith("--") || args[0] == "-h")) return Cli(args);
 
             Native.EnableDpiAwareness();
             Application.EnableVisualStyles();
@@ -52,8 +51,17 @@ namespace EasyLib
 
         static int Cli(string[] args)
         {
+            AgentCli.InitConsole();
+            bool json = AgentCli.HasFlag(args, "--json");
+            args = AgentCli.StripFlag(args, "--json");
             try
             {
+                if (args.Length == 0 || args[0] == "--help" || args[0] == "-h")
+                    return AgentCli.Help(json);
+                if (args[0] == "--config")
+                    return AgentCli.Config(json);
+                if (args[0] == "--gost-config")
+                    return AgentCli.GostConfigCmd(args, json);
                 if (args[0] == "--render3d")
                 {
                     Part p = LoadPart(args[1]);
@@ -68,38 +76,11 @@ namespace EasyLib
                     return 0;
                 }
                 if (args[0] == "--search" && args.Length > 1)
-                {
-                    // --search <query> [--source all|lcsc|user|kicad] [--exact] [--page N]
-                    string source = "all"; bool exact = false; int page = 1;
-                    for (int i = 2; i < args.Length; i++)
-                    {
-                        if (args[i] == "--source" && i + 1 < args.Length) source = args[++i];
-                        else if (args[i] == "--exact") exact = true;
-                        else if (args[i] == "--page" && i + 1 < args.Length) page = int.Parse(args[++i]);
-                    }
-                    SearchResult r = MainForm.SearchAll(args[1], page, source, exact, null);
-                    Console.WriteLine("pages=" + r.TotalPages + " items=" + r.Items.Count);
-                    foreach (SearchItem it in r.Items)
-                        Console.WriteLine(it.Source + "\t" + (it.Lcsc == "" ? "-" : it.Lcsc) + "\t" + it.Mpn + "\t" + it.Manufacturer + "\t" + it.Class +
-                                          "\tscore=" + it.Score + (it.Direct ? "\tdirect" : "") + (it.NoCad ? "\tnocad" : "") + (it.Uuid != "" ? "\tuuid" : ""));
-                    if (r.Items.Count > 0 && Array.IndexOf(args, "--load") > 0)
-                    {
-                        SearchItem it = r.Items[0];
-                        Dictionary<string, object> res = EasyEda.Component(it);
-                        Console.WriteLine("loaded: " + (res == null ? "null" : Converter.Convert(res).Title));
-                    }
-                    return 0;
-                }
+                    return AgentCli.Search(args, json);
+                if (args[0] == "--inspect")
+                    return AgentCli.Inspect(args, json);
                 if (args[0] == "--shops" && args.Length > 1)
-                {
-                    // --shops <part number> [LCSC number]: what every shop answers; --shops-file <shop> <html> <part number>: parse a saved page
-                    foreach (string id in Shops.Ids)
-                    {
-                        ShopResult r = Shops.Lookup(id, args[1], args.Length > 2 ? args[2] : "");
-                        Console.WriteLine(Shops.Name(id) + ": " + r.Text + (r.State == 1 ? "  [" + r.Offer.Title + " | " + r.Offer.Maker + " | " + r.Offer.Url + "]" : ""));
-                    }
-                    return 0;
-                }
+                    return AgentCli.ShopsCmd(args, json);
                 if (args[0] == "--shops-file" && args.Length > 3)
                 {
                     string html = File.ReadAllText(args[2], System.Text.Encoding.UTF8);
@@ -110,32 +91,10 @@ namespace EasyLib
                     Console.WriteLine("=> " + r.Text);
                     return 0;
                 }
-                if (args[0] == "--lib-info" && args.Length > 1)
-                {
-                    LibReport r = LibMaint.Analyze(args[1]);
-                    if (r.Error != "") Console.WriteLine("error: " + r.Error);
-                    Console.WriteLine("SchLib " + r.SchFileBytes + " bytes, " + r.Symbols + " symbols; PcbLib " + r.PcbFileBytes + " bytes, " + r.Footprints +
-                                      " footprints, " + r.ModelCount + " models (" + r.ModelBytes + " bytes), unused models " + r.UnusedModels +
-                                      ", footprints without symbol " + r.FootprintsWithoutSymbol);
-                    foreach (LibPart lp in r.Parts)
-                        Console.WriteLine((lp.Symbol == "" ? "-" : lp.Symbol) + "\t" + (lp.Footprint == "" ? "-" : lp.Footprint) + "\t" + lp.Total + "\t3D=" + lp.Models +
-                                          (lp.FootprintMissing ? "\tMISSING-FP" : "") + (lp.SharedFootprint > 0 ? "\tshared" : ""));
-                    return 0;
-                }
-                if ((args[0] == "--lib-delete" || args[0] == "--lib-strip3d" || args[0] == "--lib-prune") && args.Length > 1)
-                {
-                    List<string> syms = new List<string>(), fps = new List<string>();
-                    for (int i = 2; i < args.Length; i++)
-                    {
-                        if (args[i] == "--sym" && i + 1 < args.Length) syms.Add(args[++i]);
-                        else if (args[i] == "--fp" && i + 1 < args.Length) fps.Add(args[++i]);
-                    }
-                    LibMaint.Result r = args[0] == "--lib-delete" ? LibMaint.Delete(args[1], syms, fps)
-                                      : args[0] == "--lib-strip3d" ? LibMaint.Strip3D(args[1], fps) : LibMaint.PruneModels(args[1]);
-                    Console.WriteLine("symbols " + r.Symbols + ", footprints " + r.Footprints + ", stripped " + r.Stripped + ", models " + r.Models +
-                                      ", " + r.BytesBefore + " -> " + r.BytesAfter + " bytes, backup " + r.Backup);
-                    return 0;
-                }
+                if (args[0] == "--lib-info")
+                    return AgentCli.LibInfo(args, json);
+                if (args[0] == "--lib-delete" || args[0] == "--lib-strip3d" || args[0] == "--lib-prune")
+                    return AgentCli.LibModify(args, json);
                 if (args[0] == "--regress" || args[0] == "--regress-kicad")
                 {
                     string lib = null, png = null, steps = null; int every = 50;
@@ -190,42 +149,7 @@ namespace EasyLib
                     return 0;
                 }
                 if (args[0] == "--import")
-                {
-                    string lib = Settings.DefaultLibDir, png = null;
-                    bool with3D = true;
-                    List<string> files = new List<string>();
-                    for (int i = 1; i < args.Length; i++)
-                    {
-                        if (args[i] == "--lib" && i + 1 < args.Length) lib = args[++i];
-                        else if (args[i] == "--png" && i + 1 < args.Length) png = args[++i];
-                        else if (args[i] == "--no3d") with3D = false;
-                        else files.Add(args[i]);
-                    }
-                    ImportResult res = KiImport.FromPaths(files);
-                    foreach (string n in res.Notes) Console.WriteLine("note: " + n);
-                    if (res.Altium.Count > 0)
-                    {
-                        List<string> done = new List<string>();
-                        AltiumImport.Apply(res.Altium, Path.Combine(lib, "EasyLib.SchLib"), Path.Combine(lib, "EasyLib.PcbLib"), done);
-                        foreach (string dn in done) Console.WriteLine("altium: " + dn);
-                    }
-                    Console.WriteLine("vendor: " + (res.Vendor == "" ? "-" : res.Vendor) + ", parts: " + res.Parts.Count);
-                    foreach (Part p in res.Parts)
-                    {
-                        string note;
-                        LibResult r = PartAdder.Add(p, Path.Combine(lib, "EasyLib.SchLib"), Path.Combine(lib, "EasyLib.PcbLib"), with3D, out note);
-                        Console.WriteLine((p.NoSymbol ? "[fp] " : "") + p.Title + ": units=" + p.PartCount + " pins=" + p.Pins.Count + " pads=" + p.Pads.Count +
-                                          " -> " + r.LibRef + " / " + r.Footprint + (r.ModelAdded ? " +3D" : "") + note);
-                        if (png != null)
-                        {
-                            Directory.CreateDirectory(png);
-                            string b = Path.Combine(png, Regex.Replace(p.Title, "[^A-Za-z0-9_.-]", "_"));
-                            if (!p.NoSymbol) using (System.Drawing.Bitmap bm = Preview.Symbol(p, 500, 400)) bm.Save(b + ".sym.png");
-                            using (System.Drawing.Bitmap bm = Preview.Footprint(p, 500, 400)) bm.Save(b + ".fp.png");
-                        }
-                    }
-                    return 0;
-                }
+                    return AgentCli.Import(args, json);
                 if (args[0] == "--kicad-search" && args.Length > 1)
                 {
                     KiCadLib.EnsureIndex(delegate(string m) { Console.Error.WriteLine(m); });
@@ -241,47 +165,15 @@ namespace EasyLib
                     }
                     return 0;
                 }
-                if (args[0] == "--repair" && args.Length > 1)
-                {
-                    int a = AltiumLib.RepairSchLib(Path.Combine(args[1], "EasyLib.SchLib"));
-                    int b = AltiumLib.RepairPcbLib(Path.Combine(args[1], "EasyLib.PcbLib"));
-                    Console.WriteLine("repaired: SchLib " + a + ", PcbLib " + b);
-                    return 0;
-                }
+                if (args[0] == "--repair")
+                    return AgentCli.Repair(args, json);
                 if (args[0] == "--add")
-                {
-                    string lib = Settings.DefaultLibDir;
-                    bool with3D = true;
-                    List<string> parts = new List<string>();
-                    for (int i = 1; i < args.Length; i++)
-                    {
-                        if (args[i] == "--lib" && i + 1 < args.Length) lib = args[++i];
-                        else if (args[i] == "--no3d") with3D = false;
-                        else parts.Add(args[i]);
-                    }
-                    foreach (string a in parts)
-                    {
-                        Part p = LoadPart(a);
-                        byte[] step = null;
-                        ModelPlacement mp = null;
-                        string stepName = null;
-                        string stepFile = Environment.GetEnvironmentVariable("EASYLIB_STEP_" + p.Lcsc);
-                        if (with3D && p.ModelUuid != "")
-                            step = stepFile != null ? File.ReadAllBytes(stepFile) : EasyEda.Step(p.ModelUuid);
-                        if (step != null) { mp = Step.Compute(p, step); stepName = (p.ModelTitle != "" ? p.ModelTitle : p.Lcsc) + ".step"; }
-                        LibResult r = AltiumLib.Add(p, Path.Combine(lib, "EasyLib.SchLib"), Path.Combine(lib, "EasyLib.PcbLib"), step, stepName, mp);
-                        Console.WriteLine(p.Lcsc + ": " + r.LibRef + (r.SymbolExisted ? " (exists)" : "") + " / " + r.Footprint +
-                                          (r.FootprintExisted ? " (exists)" : "") + (r.ModelAdded ? " +3D" : ""));
-                    }
-                    return 0;
-                }
-                Console.WriteLine("usage: EasyLib.exe [--add <LCSC|json>... --lib <dir> [--no3d]] [--render3d <json> <obj> <png>]");
-                return 2;
+                    return AgentCli.Add(args, json);
+                return AgentCli.Fail("Unknown command: " + args[0] + ". Run --help for usage.", json, null);
             }
             catch (Exception ex)
             {
-                Console.Error.WriteLine(ex);
-                return 1;
+                return AgentCli.Fail(ex.Message, json, ex);
             }
         }
     }

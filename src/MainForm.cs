@@ -36,8 +36,8 @@ namespace EasyLib
         FlatButton btnAdd, btnDatasheet, btnPage, btnShops;
         // bottom
         TextLine status;
-        FlatButton btnLib, btnOpenFolder, btnClean;
-        Toggle t3D, tTop, tExact;
+        FlatButton btnLib, btnOpenFolder, btnClean, btnGostCfg;
+        Toggle t3D, tTop, tExact, tGost;
         readonly ToolTip tips = new ToolTip { InitialDelay = 500, AutoPopDelay = 12000 };
 
         static readonly string[] SourceKeys = { "all", "lcsc", "kicad", "user" };
@@ -50,17 +50,19 @@ namespace EasyLib
 
         string curQuery = "";
         int curPage = 1, totalPages = 1;
-        Part curPart;
+        Part curPart, curRawPart;
         SearchItem curItem;
         int loadToken, objToken;
         string objUuid, objText;
         bool adding, searching;
         Settings settings;
+        GostConfig gostConfig;
         Timer selTimer;
 
         public MainForm()
         {
             settings = Settings.Load();
+            gostConfig = GostConfig.Load();
             Theme.Set(settings.Theme);
             Text = "EasyLib — детали LCSC / EasyEDA для Altium";
             Font = Ui.Font(9f);
@@ -79,6 +81,7 @@ namespace EasyLib
             tWatch.Checked = settings.WatchDownloads;
             tTop.Checked = settings.TopMost;
             tExact.Checked = settings.Exact;
+            tGost.Checked = settings.Gost;
             Shops.Enabled = Shops.ParseEnabled(settings.Shops);
             TopMost = settings.TopMost;
             UpdateLibButton();
@@ -296,6 +299,25 @@ namespace EasyLib
             b3Window.Click += delegate { Open3DWindow(); };
             tools3D.Controls.AddRange(new Control[] { tPads, b3Top, b3Iso, b3Side, b3Window });
             pvHead.Controls.Add(viewSeg);
+            tGost = new Toggle("ГОСТ").AutoWidth();
+            tGost.CheckedChanged += delegate { settings.Gost = tGost.Checked; settings.Save(); ApplyGostView(); };
+            tips.SetToolTip(tGost, "Преобразовать схематический символ в формат ГОСТ (ЕСКД) при просмотре и добавлении");
+            btnGostCfg = IconButton("\uE713", "⚙", ButtonKind.Ghost);
+            btnGostCfg.Size = new Size(Ui.D(30), Ui.D(28));
+            tips.SetToolTip(btnGostCfg, "Настройка ГОСТ (ЕСКД) по типам компонентов");
+            btnGostCfg.Click += delegate
+            {
+                using (GostForm gf = new GostForm(gostConfig))
+                {
+                    if (gf.ShowDialog(this) == DialogResult.OK)
+                    {
+                        gostConfig = gf.Config;
+                        ApplyGostView();
+                    }
+                }
+            };
+            pvHead.Controls.Add(tGost);
+            pvHead.Controls.Add(btnGostCfg);
             TextLine hint3D = new TextLine("ЛКМ — вращать · ПКМ — сдвиг · колесо — масштаб") { Dim = true, FontSize = 8.5f, Align = TextFormatFlags.Right };
             tools3D.Controls.Add(hint3D);
             tools3D.Resize += delegate
@@ -412,6 +434,12 @@ namespace EasyLib
         void LayoutPreviewHead()
         {
             viewSeg.Location = new Point(0, 0);
+            int right = pvHead.Width;
+            btnGostCfg.Location = new Point(right - btnGostCfg.Width, (Ui.D(32) - btnGostCfg.Height) / 2);
+            tGost.Location = new Point(btnGostCfg.Left - tGost.Width - Ui.D(4), (Ui.D(32) - tGost.Height) / 2);
+            btnGostCfg.Visible = tGost.Visible = (viewSeg.Selected == 0);
+            btnGostCfg.BringToFront();
+            tGost.BringToFront();
             tools3D.Visible = viewSeg.Selected == 1;
             toolsDim.Visible = viewSeg.Selected == 2;
         }
@@ -707,9 +735,25 @@ namespace EasyLib
             UpdateButtons();
         }
 
+        void ApplyGostView()
+        {
+            if (curRawPart == null) return;
+            bool gostOn = tGost != null && tGost.Checked;
+            GostKind kind = Gost.DetectKind(curRawPart);
+            curPart = gostOn ? Gost.Convert(curRawPart, gostConfig, GostKind.Auto) : curRawPart;
+            if (curPart.NoSymbol) symBox.SetMessage("Только футпринт"); else symBox.SetPart(curPart);
+            info.SetPart(curPart);
+            if (gostOn)
+            {
+                string warn = Gost.Diagnose(curRawPart, curPart, kind);
+                if (!string.IsNullOrEmpty(warn)) SetStatus("ГОСТ: " + warn, 2);
+            }
+        }
+
         void ShowPart(Part p, SearchItem it)
         {
-            curPart = p;
+            curRawPart = p;
+            curPart = (tGost != null && tGost.Checked && p != null) ? Gost.Convert(p, gostConfig, GostKind.Auto) : p;
             curItem = it;
             // stock and price from the search list when the part data has none
             string v;
@@ -726,11 +770,16 @@ namespace EasyLib
                 if (it.Class == "") it.Class = Info("Class");
                 list.Invalidate();
             }
-            if (p.NoSymbol) symBox.SetMessage("Только футпринт"); else symBox.SetPart(p);
+            if (curPart.NoSymbol) symBox.SetMessage("Только футпринт"); else symBox.SetPart(curPart);
             if (p.Pads.Count > 0) fpBox.SetPart(p);
             else fpBox.SetMessage(p.Source == "kicad" ? "В библиотеке KiCad у этого символа нет футпринта" : "У этой детали нет футпринта");
             if (p.Pads.Count > 0) dimView.SetPart(p); else dimView.SetMessage("У этой детали нет футпринта");
-            info.SetPart(p);
+            info.SetPart(curPart);
+            if (tGost != null && tGost.Checked)
+            {
+                string warn = Gost.Diagnose(p, curPart, Gost.DetectKind(p));
+                if (!string.IsNullOrEmpty(warn)) SetStatus("ГОСТ: " + warn, 2);
+            }
             UpdateShops(p);
             if (viewSeg.Selected == 1) Load3D();
             UpdateButtons();
@@ -1236,7 +1285,7 @@ namespace EasyLib
     {
         public string LibDir = "";
         public string Theme = "dark", Source = "all";
-        public bool With3D = true, TopMost, WatchDownloads = true, Exact;
+        public bool With3D = true, TopMost, WatchDownloads = true, Exact, Gost;
         public string DimUnit = "mm";
         public string Shops = "lcsc,chipdip,promelec";
         public int X, Y, Width, Height;
@@ -1277,6 +1326,7 @@ namespace EasyLib
                         case "With3D": s.With3D = v == "1"; break;
                         case "TopMost": s.TopMost = v == "1"; break;
                         case "Exact": s.Exact = v == "1"; break;
+                        case "Gost": s.Gost = v == "1"; break;
                         case "Shops": s.Shops = v.Trim(); break;
                         case "DimUnit": s.DimUnit = v.Trim() == "mil" ? "mil" : "mm"; break;
                         case "X": if (int.TryParse(v, out n)) s.X = n; break;
@@ -1297,7 +1347,7 @@ namespace EasyLib
                 File.WriteAllLines(FilePath, new string[] {
                     "LibDir=" + LibDir, "Theme=" + Theme, "Source=" + Source,
                     "With3D=" + (With3D ? "1" : "0"), "TopMost=" + (TopMost ? "1" : "0"), "WatchDownloads=" + (WatchDownloads ? "1" : "0"),
-                    "Exact=" + (Exact ? "1" : "0"), "DimUnit=" + DimUnit, "Shops=" + Shops,
+                    "Exact=" + (Exact ? "1" : "0"), "Gost=" + (Gost ? "1" : "0"), "DimUnit=" + DimUnit, "Shops=" + Shops,
                     "X=" + X, "Y=" + Y, "W=" + Width, "H=" + Height });
             }
             catch { }

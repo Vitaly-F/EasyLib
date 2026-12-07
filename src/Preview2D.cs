@@ -106,8 +106,29 @@ namespace EasyLib
                         {
                             if (pin.Unit != 1 || pin.Hidden) continue;
                             PointF a = xf.P(new PointD(pin.X, pin.Y)), b = xf.P(Hot(pin));
-                            g.DrawLine(pinPen, a, b);
-                            if (xf.S * 100 > 6 && pin.Num != "")
+                            if (pin.Dot)
+                            {
+                                float dr = Math.Max(2.5f, (float)(18 * xf.S));
+                                float dx = pin.Orient == 0 ? dr : pin.Orient == 2 ? -dr : 0;
+                                float dy = pin.Orient == 1 ? -dr : pin.Orient == 3 ? dr : 0;
+                                g.DrawEllipse(pinPen, a.X + dx - dr, a.Y + dy - dr, 2 * dr, 2 * dr);
+                                g.DrawLine(pinPen, a.X + 2 * dx, a.Y + 2 * dy, b.X, b.Y);
+                            }
+                            else
+                            {
+                                g.DrawLine(pinPen, a, b);
+                            }
+                            if (pin.Clock && (pin.Orient == 0 || pin.Orient == 2))
+                            {
+                                float cr = Math.Max(3.5f, (float)(28 * xf.S));
+                                float dir = pin.Orient == 2 ? 1f : -1f;
+                                g.DrawLines(pinPen, new PointF[] {
+                                    new PointF(a.X, a.Y - cr * 0.7f),
+                                    new PointF(a.X + dir * cr, a.Y),
+                                    new PointF(a.X, a.Y + cr * 0.7f)
+                                });
+                            }
+                            if (xf.S * 100 > 6 && pin.NumVis && pin.Num != "")
                             {
                                 PointF m = new PointF((a.X + b.X) / 2, (a.Y + b.Y) / 2);
                                 SizeF sz = g.MeasureString(pin.Num, f);
