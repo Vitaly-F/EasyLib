@@ -32,6 +32,7 @@ namespace EasyLib
             {
                 MessageBox.Show(e.Exception.ToString(), "EasyLib — ошибка", MessageBoxButtons.OK, MessageBoxIcon.Error);
             };
+            Application.AddMessageFilter(new WheelFilter());
             Application.Run(new MainForm());
             return 0;
         }
